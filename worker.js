@@ -1,15 +1,34 @@
-import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
-import { buildTrack } from './engine.js';
+// One job at a time: convert the ROM, wrap the data track, or decode a music
+// track. Each answers with the bytes.
+import { load, gunzip, sha1 } from './engine.js';
 
-onmessage = async ({ data: { bundle, rom } }) => {
+let engine;
+const progress = text => postMessage({ progress: text });
+
+async function get(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw Error(`Could not download ${url} (HTTP ${response.status}).`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+const jobs = {
+  async build({ region, rom }) {
+    const [common, part] = await Promise.all(['common', region].map(async n => gunzip(await get(`${n}.bin.gz`))));
+    return { data: engine.build(common, part, rom) };
+  },
+  async track({ entry, data, frame }) {
+    const out = entry.data ? engine.mode1(data, frame) : engine.flac(await get(entry.flac), entry.bytes);
+    if (await sha1(out) !== entry.sha1) throw Error(`${entry.file} failed its checksum.`);
+    return { data: out, crc: engine.crc32(out) };
+  },
+};
+
+onmessage = async ({ data: { wasm, kind, args } }) => {
   try {
-    const progress = text => postMessage({ progress: String(text) });
-    progress('Starting Python…');
-    const py = await loadPyodide();
-    const track = await buildTrack(py, bundle, rom, progress);
-    postMessage({ track }, [track.buffer]);
+    engine ??= await load(wasm, progress);
+    const result = await jobs[kind](args);
+    postMessage(result, [result.data.buffer]);
   } catch (error) {
-    // Python errors carry a traceback; its last line says what went wrong.
-    postMessage({ error: String(error.message || error).trim().split('\n').pop() });
+    postMessage({ error: String(error.message || error) });
   }
 };

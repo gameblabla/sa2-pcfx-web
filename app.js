@@ -1,4 +1,5 @@
-import { mode1, Zip } from './disc.js';
+import { assemble } from './assemble.js';
+import { sha1 } from './engine.js';
 
 const $ = id => document.getElementById(id);
 const say = text => { $('status').textContent = text; };
@@ -19,40 +20,33 @@ async function get(url) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function sha1(data) {
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', data))]
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-function runWorker(bundle, rom) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker('worker.js', { type: 'module' });
-    worker.onmessage = ({ data }) => {
-      if (data.progress) return say(data.progress);
-      worker.terminate();
-      data.error ? reject(Error(data.error)) : resolve(data.track);
-    };
-    worker.onerror = event => { worker.terminate(); reject(Error(event.message || 'The build worker failed to start.')); };
-    worker.postMessage({ bundle, rom });
-  });
-}
-
-// FLAC is lossless, but browsers scale its 16-bit samples to floats two ways:
-// all by 32768 (Firefox), or positive ones by 32767 (Chromium). The track's
-// checksum says which one this browser used.
-async function samples(flac, expected) {
-  const context = new OfflineAudioContext(2, 1, 44100);
-  const audio = await context.decodeAudioData(flac.buffer);
-  const out = new Int16Array(audio.length * 2), bytes = new Uint8Array(out.buffer);
-  for (const positive of [32767, 32768]) {
-    for (let channel = 0; channel < 2; channel++) {
-      const input = audio.getChannelData(channel);
-      for (let i = 0; i < input.length; i++)
-        out[2 * i + channel] = Math.round(input[i] * (input[i] < 0 ? 32768 : positive));
+// Workers that take one job at a time, the converter's first in line.
+function pool(size, wasm) {
+  const idle = [], waiting = [], all = [];
+  const give = () => {
+    while (waiting.length && (idle.length || all.length < size)) {
+      const worker = idle.pop() ?? new Worker('worker.js', { type: 'module' });
+      if (!all.includes(worker)) all.push(worker);
+      const { kind, args, resolve, reject } = waiting.shift();
+      const done = () => { idle.push(worker); give(); };
+      worker.onmessage = ({ data }) => {
+        if (data.progress) return say(data.progress);
+        done();
+        data.error ? reject(Error(data.error)) : resolve(data);
+      };
+      worker.onerror = event => { done(); reject(Error(event.message || 'A worker failed to start.')); };
+      worker.postMessage({ wasm, kind, args });
     }
-    if (await sha1(bytes) === expected) break;
-  }
-  return bytes;
+  };
+  return {
+    run: (kind, args) => new Promise((resolve, reject) => {
+      const job = { kind, args, resolve, reject };
+      // The data track goes ahead of queued music: everything waits on it.
+      args.data ? waiting.unshift(job) : waiting.push(job);
+      give();
+    }),
+    close: () => all.forEach(worker => worker.terminate()),
+  };
 }
 
 // Writes to a file on disk where the browser can, else collects Blob parts.
@@ -78,35 +72,22 @@ async function output(name) {
 }
 
 $('go').onclick = async () => {
-  let out;
+  let out, workers;
   $('go').disabled = true;
   try {
     const rom = new Uint8Array(await file.arrayBuffer());
     const site = JSON.parse(new TextDecoder().decode(await get('site.json')));
-    if (!site.roms[await sha1(rom)])
+    const region = site.roms[await sha1(rom)];
+    if (!region)
       throw Error('This is not a supported ROM. Use a clean USA, Europe or Japan dump of Sonic Advance 2.');
     out = await output('sa2fx.zip');  // Ask while the click still counts.
     $('bar').hidden = false;
     $('bar').removeAttribute('value');
     say('Downloading the builder…');
-    const track = await runWorker(await get('bundle.zip'), rom);
-    const zip = new Zip(out.write);
-    await zip.add('sa2fx.cue', new TextEncoder().encode(site.cue));
-    let frame = 150;  // Absolute disc address, after the lead-in.
-    for (const [i, entry] of site.tracks.entries()) {
-      $('bar').value = i / site.tracks.length;
-      say(`Writing track ${i + 1} of ${site.tracks.length}…`);
-      let data;
-      if (entry.data) {
-        data = mode1(track, frame);
-      } else {
-        data = await samples(await get(entry.flac), entry.sha1);
-      }
-      if (await sha1(data) !== entry.sha1) throw Error(`Track ${i + 1} failed its checksum.`);
-      await zip.add(entry.file, data);
-      frame += data.length / 2352;
-    }
-    await zip.finish();
+    const size = Math.max(2, Math.min(6, navigator.hardwareConcurrency || 4));
+    workers = pool(size, await get('convert.wasm'));
+    await assemble({ site, region, rom, run: workers.run, write: out.write, ahead: size + 2, say,
+      progress: value => { $('bar').value = value; } });
     await out.close();
     $('bar').value = 1;
     say('Done. Your disc image is ready.');
@@ -116,6 +97,7 @@ $('go').onclick = async () => {
     say(error.name === 'AbortError' ? 'Cancelled.' : error.message);
     console.error(error);
   } finally {
+    workers?.close();
     $('go').disabled = !file;
   }
 };
