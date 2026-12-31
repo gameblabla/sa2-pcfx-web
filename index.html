@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonic Advance 2 PC-FX builder</title>
+<style>
+  :root{color-scheme:dark} body{max-width:680px;margin:7vh auto;padding:0 22px;background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif}
+  h1{font-size:1.5rem} .drop{display:block;border:2px dashed #666;padding:18px;border-radius:8px} .ready{border-color:#7bda88}
+  input,button{font:inherit} button{margin-top:16px;padding:9px 14px;cursor:pointer} progress{width:100%;margin-top:18px}
+  #status{white-space:pre-wrap;color:#bbb} .small{color:#999;font-size:.9rem}
+</style>
+<h1>Sonic Advance 2 for PC-FX</h1>
+<p>Build a BIN/CUE disc image from your own Sonic Advance 2 GBA ROM (USA, Europe or Japan).
+The graphics, levels and sound effects are read from your ROM. Nothing is uploaded.</p>
+<label class="drop" id="drop">GBA ROM (.gba) <input id="rom" type="file" accept=".gba"></label>
+<button id="go" disabled>Build disc image</button>
+<progress id="bar" max="1" value="0" hidden></progress>
+<p id="status" role="status"></p>
+<p class="small">The result is a ZIP of about 800 MB. Unzip it and keep the BIN files beside the CUE.
+The download is about 0.5 GB of music and tools.</p>
+<script type="module" src="app.js"></script>
+</html>
